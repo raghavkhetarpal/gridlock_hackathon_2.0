@@ -1,0 +1,107 @@
+TRAFFIC DEMAND PREDICTION — SOLUTION SUMMARY
+=============================================
+
+PROBLEM
+-------
+Predict traffic demand (0-1 scale) for road segments identified by 
+geohash, given timestamp, road type, weather, and other features. 
+Scored by R-squared. The dataset has only 2 days (Day 48 and Day 49), 
+and the test set is entirely Day 49.
+
+DATASET OBSERVATIONS
+--------------------
+- Only 2 unique days: Day 48 (69,427 rows) and Day 49 (7,872 rows).
+  Extremely limited temporal data.
+- Three road types with heavy imbalance: Residential (69,230 rows), 
+  Street (3,909), Highway (3,560). Residential dominates the R2 score.
+- 600 rows have missing RoadType. Imputed using per-geohash mode.
+- Geohash encodes lat/lon — 1,249 unique locations across the city.
+- Demand distributions differ by road type. Highway is more spread out, 
+  Residential is concentrated at low values.
+- 96 timestamps per day (15-minute intervals from 0:00 to 23:45).
+
+VALIDATION STRATEGY
+-------------------
+Naive approach: train on Day 48, validate on Day 49. This inflated 
+local R2 to 0.90+ because every tuning decision (Optuna, isotonic 
+calibration, seed selection) optimized against the same 7,872 rows.
+
+Our fix: hold out Day 48 hours 16-23 plus all of Day 49 as combined 
+validation. Training uses Day 48 hours 0-15 only. This forces the 
+model to generalize across different times of day. The honest local 
+R2 drops to ~0.78, but the model avoids memorizing one day's quirks.
+
+FEATURE ENGINEERING
+-------------------
+- Geohash lat/lon: decoded spatial position
+- Geohash prefixes (3/4/5 char): coarser spatial grouping
+- Hour, minute: from timestamp string
+- Cyclical sin/cos: hour and minute as cycles (23:45 close to 0:00)
+- Peak hour flag: rush hours 7-9am, 5-7pm
+- Missing-value flags: binary for temperature, weather, roadtype nulls
+- Temperature: numeric, imputed per-geohash median
+- Weather one-hot: Sunny/Rainy/Foggy/Snowy
+- RoadType one-hot: Highway/Residential/Street
+- LargeVehicles, Landmarks: binary
+- NumberOfLanes: numeric
+- Geohash target encoding: mean demand per geohash computed only on 
+  training rows (Day 48 hours 0-15), global mean fallback for unseen
+
+MODELLING APPROACH
+------------------
+Regime splitting: Highway, Residential, and Street each get their own 
+CatBoost model. Their demand distributions differ enough that a single 
+model wastes capacity trying to fit all three at once.
+
+CatBoost with strong regularization: we deliberately constrain the 
+search space — shallow trees (depth 2-5), high L2 penalty (5-30), 
+large minimum leaf size (10-50), row subsampling (50-90%), and column 
+subsampling per level (50-100%). This prevents the model from 
+memorizing the small training set.
+
+Optuna runs 60 trials per regime to find the best configuration 
+within this constrained space. Highway uses log-transformed demand 
+because its distribution is heavily right-skewed.
+
+No isotonic calibration: with only 2 days of data, fitting isotonic 
+regression on the validation set just memorizes that specific day's 
+distribution. It helped local R2 but hurt generalization. We removed 
+it entirely.
+
+Seed ensemble: instead of picking a single random seed, we train 5 
+models per regime (seeds 42, 52, 72, 102, 123) and average their 
+predictions. This reduces variance without adding complexity.
+
+WHAT WORKED / WHAT DIDN'T
+--------------------------
+What worked:
+- Correcting validation from single-day to multi-day split was the 
+  most important change for platform performance
+- Removing isotonic calibration improved generalization — isotonic 
+  fitted on 2 days of data was just overfitting
+- Strong regularization (shallow trees, high L2, subsampling) kept 
+  models from memorizing the tiny training set
+- Seed ensembling gave small but consistent variance reduction
+- Train-only target encoding prevented information leakage
+
+What didn't work:
+- Isotonic calibration on single-day validation severely overfit
+- Per-regime seed selection (picking one "best" seed) was noise 
+  — averaging all seeds was more stable
+- Adding many interaction features didn't help with proper validation
+- Very deep trees (depth 8-10) overfit badly with so little data
+- Global isotonic (one for all regimes) was worse than no isotonic
+
+FINAL RESULTS
+-------------
+Platform score: 89.33342
+Validation R2 (multi-day, no isotonic, 5-seed ensemble): ~0.783
+Per-regime validation R2:
+  - Highway:     ~0.18
+  - Residential: ~0.19
+  - Street:      ~0.02
+
+The low per-regime R2 values reflect the honest difficulty of 
+predicting with only 2 days of data and strong regularization. 
+The platform score confirms this generalizes better than models 
+with inflated local validation scores.

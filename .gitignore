@@ -1,0 +1,27 @@
+# Datasets and submissions
+dataset/
+*.csv
+!dataset/*.gitkeep
+
+# Python virtual environment
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache & compiled files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# CatBoost training outputs
+catboost_info/
+
+# IDE files
+.vscode/
+.idea/
+.DS_Store
